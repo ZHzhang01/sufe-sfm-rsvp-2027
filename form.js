@@ -1,7 +1,7 @@
 'use strict';
 const form = document.querySelector('#rsvp');
 const el = id => document.getElementById(id);
-const recipient = 'zhangzhiheng@mail.shufe.edu.cn';
+const recipient = 'studyzzh@163.com';
 const fields = [
   ['name', '姓名'], ['email', '邮箱地址'], ['mode', '参会方式'],
   ['lodging', '住宿需求'], ['checkIn', '预计入住日期'], ['checkOut', '预计退房日期'],
