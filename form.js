@@ -1,7 +1,7 @@
 'use strict';
 const form = document.querySelector('#rsvp');
 const el = id => document.getElementById(id);
-const recipient = 'studyzzh@163.com';
+const recipient = 'zhangzhiheng@mail.shufe.edu.cn';
 const fields = [
   ['name', '姓名'], ['email', '邮箱地址'], ['mode', '参会方式'],
   ['lodging', '住宿需求'], ['checkIn', '预计入住日期'], ['checkOut', '预计退房日期'],
@@ -23,13 +23,47 @@ function updateFields() {
   showFields('journey', onsite && el('travelMode').value === '填写已知行程');
 }
 
+const apiOrigin = 'https://sufe-sfm-rsvp-2027.green-pearl-1123.chatgpt.site';
+let collectorReady = false;
+let submitting = false;
+let lastAttempt;
+
+async function checkCollector() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const response = await fetch(apiOrigin + '/api/ready', {
+      credentials: 'omit', signal: controller.signal, redirect: 'error'
+    });
+    if (response.ok) {
+      const data = await response.json();
+      collectorReady = data.ready === true && data.recipient === recipient;
+    }
+  } catch {
+    // The direct email route also works when the collection service is unreachable.
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+checkCollector();
+
+function newAttempt(signature) {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return {
+    signature,
+    requestId: Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''),
+    useCollector: collectorReady,
+    confirmed: false
+  };
+}
+
 for (const id of ['mode','lodging','travelMode']) el(id).addEventListener('change', updateFields);
 updateFields();
 form.hidden = false;
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (el('send').disabled) return;
+  if (submitting) return;
   el('saveError').textContent = '';
   const values = new FormData(form);
   for (const [first, last, message, allowEqual] of [
@@ -55,60 +89,92 @@ form.addEventListener('submit', async event => {
   const draft = 'mailto:' + recipient + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(content);
   const longMessage = draft.length > 1900;
   el('draft').href = longMessage ? 'mailto:' + recipient + '?subject=' + encodeURIComponent(subject) : draft;
-  el('help').textContent = longMessage
-    ? '回执内容较长。请复制回执全文，打开邮箱后粘贴并发送。'
-    : '点击“打开邮箱发送”，核对后发送。使用网页版邮箱时，可复制回执全文。';
   el('copyStatus').textContent = '';
-  const payload = Object.fromEntries(fields.filter(([key]) => values.has(key)).map(([key,label]) => [
-    label, String(values.get(key)).trim() || '待补充'
-  ]));
-  payload._subject = subject;
-  payload._replyto = String(values.get('email')).trim();
-  payload._template = 'table';
+  const entry = Object.fromEntries(values);
+  const signature = JSON.stringify(entry);
+  if (lastAttempt?.signature !== signature) lastAttempt = newAttempt(signature);
+  if (lastAttempt.confirmed) {
+    el('editor').hidden = true;
+    el('result').hidden = false;
+    el('result').focus();
+    return;
+  }
+  const useCollector = lastAttempt.useCollector;
+  const mailFields = new URLSearchParams();
+  for (const [key, label] of fields) {
+    if (values.has(key)) mailFields.set(label, String(values.get(key)).trim() || '待补充');
+  }
+  mailFields.set('_subject', subject);
+  mailFields.set('_template', 'table');
+
+  submitting = true;
   el('send').disabled = true;
-  el('send').textContent = '正在提交…';
-  el('waiting').hidden = true;
+  el('edit').hidden = true;
+  el('retry').hidden = true;
+  el('editor').hidden = true;
+  el('result').hidden = false;
+  el('resultTitle').textContent = '正在提交回执…';
+  el('resultText').textContent = '请保留此页面，收到确认后会自动显示结果。';
+  el('fallback').hidden = true;
+  el('fallback').open = false;
+  el('result').focus();
+
   const slowNotice = setTimeout(() => {
-    el('waiting').hidden = false;
-    el('waiting').textContent = '正在等待邮件服务确认，请勿重复提交。';
-  }, 25000);
+    el('resultText').textContent = '仍在等待服务确认。您可以先复制下方的回执留存。';
+    el('fallback').hidden = false;
+    el('draft').hidden = true;
+    el('help').textContent = '回执仍在提交中，请先保留此页。';
+  }, 2000);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 90000);
-  let title, notice, showFallback = false;
+  const timeout = setTimeout(() => controller.abort(), useCollector ? 12000 : 30000);
+  let serverError = '';
+  let mailRejected = false;
   try {
-    const response = await fetch('https://formsubmit.co/ajax/' + recipient, {
-      method: 'POST', headers: {'Content-Type':'application/json', 'Accept':'application/json'},
-      body: JSON.stringify(payload), signal: controller.signal
+    const response = await fetch(useCollector ? apiOrigin + '/api/submit' : 'https://formsubmit.co/ajax/' + recipient, {
+      method: 'POST', credentials: 'omit', redirect: 'error', signal: controller.signal,
+      headers: {Accept: 'application/json'},
+      body: useCollector ? JSON.stringify({requestId: lastAttempt.requestId, fields: entry}) : mailFields
     });
     const data = await response.json();
-    const serverMessage = String(data.message || '');
-    if (/activat|confirm (?:the |your )?(?:email|form)/i.test(serverMessage)) {
-      title = '会务邮箱待激活';
-      notice = '邮件服务提示收件邮箱尚待确认。您可用下方的回执副本直接发给组织人。';
-      showFallback = true;
-    } else if (response.ok && (data.success === true || data.success === 'true')) {
-      title = '回执已提交';
-      notice = '邮件服务已受理这份回执。行程或报告有更新时，可使用同一邮箱再次填写或直接回复邀请邮件。';
+    if (useCollector) {
+      if (!response.ok || !/^[a-f0-9]{48}$/.test(String(data.receipt))) {
+        if (response.status === 400 && typeof data.error === 'string') serverError = data.error;
+        throw new Error('Receipt not confirmed');
+      }
+      el('resultTitle').textContent = '回执已登记';
+      el('resultText').textContent = '会务组已收到您的参会信息。行程或报告有更新时，可直接回复邀请邮件。';
     } else {
-      throw new Error('Submission not confirmed');
+      mailRejected = String(data.success) === 'false' || /activat|confirm (?:the |your )?(?:email|form)/i.test(String(data.message));
+      if (!response.ok || String(data.success) !== 'true' || mailRejected) {
+        throw new Error('Email service did not confirm receipt');
+      }
+      el('resultTitle').textContent = '回执已提交';
+      el('resultText').textContent = '邮件服务已受理这份回执。行程或报告有更新时，可直接回复邀请邮件。';
     }
+    lastAttempt.confirmed = true;
   } catch {
-    title = '未能确认提交结果';
-    notice = '浏览器未收到邮件服务的确认，但回执可能已经寄出。请勿立即重复提交。如需核实，请回复邀请邮件并注明姓名。';
+    el('resultTitle').textContent = serverError ? '请检查回执内容' : '尚未收到提交确认';
+    el('resultText').textContent = serverError || (useCollector
+      ? '请点击“重新确认提交”。系统会核对同一份回执，避免重复登记。'
+      : '回执可能已寄出。请保留下方副本；如需核实，可直接回复邀请邮件。');
+    if (mailRejected) {
+      el('resultTitle').textContent = '请通过邮箱发送回执';
+      el('resultText').textContent = '自动投递未获确认。请使用下方回执副本寄给会务组。';
+    }
+    el('retry').hidden = !useCollector || Boolean(serverError);
+    el('fallback').open = true;
   } finally {
     clearTimeout(slowNotice);
     clearTimeout(timeout);
-    el('waiting').hidden = true;
-    el('waiting').textContent = '';
+    el('help').textContent = longMessage
+      ? '回执较长。如需补寄，请复制全文，打开邮箱后粘贴并发送。'
+      : '如需补寄，可打开邮箱发送，或复制全文后回复邀请邮件。';
+    el('edit').hidden = false;
+    el('fallback').hidden = false;
+    el('draft').hidden = false;
     el('send').disabled = false;
-    el('send').textContent = '确认参加并提交回执';
+    submitting = false;
   }
-  el('resultTitle').textContent = title;
-  el('resultText').textContent = notice;
-  el('fallback').open = showFallback;
-  el('editor').hidden = true;
-  el('result').hidden = false;
-  el('result').focus();
 });
 
 el('copy').addEventListener('click', async () => {
@@ -121,6 +187,7 @@ el('copy').addEventListener('click', async () => {
     el('copyStatus').textContent = '全文已选中，请使用复制命令。';
   }
 });
+el('retry').addEventListener('click', () => form.requestSubmit());
 el('edit').addEventListener('click', () => {
   el('result').hidden = true;
   el('editor').hidden = false;
