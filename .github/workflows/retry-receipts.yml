@@ -1,0 +1,15 @@
+name: Retry pending conference receipts
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Retry due notifications
+        run: curl --silent --show-error --fail --max-time 45 --output /dev/null --request POST https://sufe-sfm-rsvp-2027.green-pearl-1123.chatgpt.site/api/notify-due
