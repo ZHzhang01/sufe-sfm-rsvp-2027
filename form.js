@@ -67,8 +67,13 @@ form.addEventListener('submit', async event => {
   payload._template = 'table';
   el('send').disabled = true;
   el('send').textContent = '正在提交…';
+  el('waiting').hidden = true;
+  const slowNotice = setTimeout(() => {
+    el('waiting').hidden = false;
+    el('waiting').textContent = '正在等待邮件服务确认，请勿重复提交。';
+  }, 25000);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), 90000);
   let title, notice, showFallback = false;
   try {
     const response = await fetch('https://formsubmit.co/ajax/' + recipient, {
@@ -89,10 +94,12 @@ form.addEventListener('submit', async event => {
     }
   } catch {
     title = '未能确认提交结果';
-    notice = '如已收到会务组确认，无需重复发送。否则可返回重试，或直接发送下方的回执副本。';
-    showFallback = true;
+    notice = '浏览器未收到邮件服务的确认，但回执可能已经寄出。请勿立即重复提交。如需核实，请回复邀请邮件并注明姓名。';
   } finally {
+    clearTimeout(slowNotice);
     clearTimeout(timeout);
+    el('waiting').hidden = true;
+    el('waiting').textContent = '';
     el('send').disabled = false;
     el('send').textContent = '确认参加并提交回执';
   }
